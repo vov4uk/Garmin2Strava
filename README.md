@@ -23,6 +23,7 @@ Press [Create](https://developers.strava.com/images/getting-started-1.png) to re
 | StravaSecret | Strava Client Secret obtained by registering your API application. |
 | GarminLogin | Garmin account login email. |
 | GarminPassword | Garmin account password. |
+| GarminHealthPath | Folder for health data (sleep, heart rate, HRV, blood pressure, stress, Body Battery, SpO2, steps, weight etc.). One file per day is saved to `<folder>\<year>\yyyy-MM-dd_health.json`. Each run loads the days from the latest saved file (replaced) up to yesterday, or from 2017-01-01 when the folder has none. Leave empty to skip. |
 | UpdateName | true to update Strava activity name when the Garmin activity name is different. Otherwise false. |
 | UpdateDescription | true to update Strava activity description when the Garmin activity description is not empty and different. Otherwise false. |
 | PropertiesToDescription | true to append specified Garmin activity properties to the Strava activity description. Requires UpdateName = true. The value of this configuration item is the list of properties separated by semicolons. Optional formatting string follows the colon after the property name. Example: "VO2MaxValue;MaxHr;AvgStrideLength:0.0". See [List of Garmin activity properties]( https://github.com/sealbro/dotnet.garmin.connect/blob/main/Garmin.Connect/Models/GarminActivity.cs) and [Custom numeric format strings](https://docs.microsoft.com/en-us/dotnet/standard/base-types/custom-numeric-format-strings). |

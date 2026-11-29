@@ -282,7 +282,10 @@ namespace Garmin2StravaFinalSync.Strava
 
             stravaResponse = await stravaHttpClient.GetAsync(getActivitiesUrl);
             if (stravaResponse.StatusCode != HttpStatusCode.OK)
-                throw new($"! Error {stravaResponse.StatusCode} when reading Strava activities.");
+            {
+                _logger.LogError($"! Error {stravaResponse.StatusCode} when reading Strava activities.");
+                return stravaActivities;
+            }
 
             checkStravaApiLimits(stravaResponse);
 

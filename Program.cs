@@ -11,6 +11,7 @@ using Newtonsoft.Json;
 using Serilog;
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Linq;
@@ -23,7 +24,7 @@ using StravaActivity = Strava.Activities.Activity;
 
 internal static class Program
 {
-    static async Task Main()
+    static async Task<int> Main(string[] args)
     {
         Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
         Console.OutputEncoding = Encoding.UTF8;
@@ -35,10 +36,13 @@ internal static class Program
            .AddDays(version.Build).AddSeconds(version.Revision * 2);
         Log.Information("Garmin2Strava {buildDate}", "v." + buildDate.Date.ToString("yyyy.MM.dd"));
 
+        Settings settings = null;
+        bool anyDownloaded = false;
+        int exitCode = 0;
         try
         {
             using ServiceProvider serviceProvider = services.BuildServiceProvider();
-            var settings = serviceProvider.GetRequiredService<Settings>();
+            settings = serviceProvider.GetRequiredService<Settings>();
 
             TimeSpan maxGarminStravaTimeDifference = new(0, 5, 0);
 
@@ -67,6 +71,10 @@ internal static class Program
             foreach (var activity in garminActivities)
             {
                 var downloaded = await garmin.DownloadActivityAsync(activity, settings.Garmin.GarminActivitiesPath);
+                if (downloaded)
+                {
+                    anyDownloaded = true;
+                }
                 var status = downloaded ? "Downloaded" : "Skipped";
                 table.AddRow(activity.ActivityType.TypeKey, activity.StartTimeLocal, activity.ActivityName, status);
             }
@@ -80,75 +88,121 @@ internal static class Program
                 Log.Information("Saved last activity date: {Date}", latestDate.ToString("yyyy.MM.dd"));
             }
 
-            var stravaClient = serviceProvider.GetRequiredService<IStravaClient>();
-            List<StravaActivity> stravaActivities;
-            if (lastActivityDate.HasValue)
+            bool stravaConfigured = !string.IsNullOrWhiteSpace(settings.Strava?.ClientId)
+                && !string.IsNullOrWhiteSpace(settings.Strava?.ClientSecret);
+            IStravaClient stravaClient = null;
+            List<StravaActivity> stravaActivities = [];
+            if (stravaConfigured)
             {
-                var startDate = lastActivityDate.Value.AddDays(-1);
-                stravaActivities = await stravaClient.GetActivitiesListAsync(startDate).ConfigureAwait(false);
-            }
-            else
-            {
-                stravaActivities = await stravaClient.GetActivitiesListAsync().ConfigureAwait(false);
-            }
-
-            var stravaTable = new ConsoleTable("Activity Type", "Start Date", "Activity Name");
-            foreach (var stravaActivity in stravaActivities)
-            {
-                stravaTable.AddRow(stravaActivity.Type, stravaActivity.StartDateLocal, stravaActivity.Name);
-            }
-            stravaTable.Write(Format.Minimal);
-
-            Log.Information("\r\nCompare Garmin 2 Strava activities\r\n");
-
-            var resultsTable = new ConsoleTable("Activity Type", "Start Time", "Activity Name", "Activity ID", "Strava ID", "Status");
-
-            foreach (GarminActivity garminActivity in garminActivities)
-            {
-                var foundGarminInStrava =
-                  from StravaActivity stravaActivity
-                  in stravaActivities
-                  where (garminActivity.StartTimeGmt.ToLocalTime() - stravaActivity.DateTimeStart.ToLocalTime()).Duration() < maxGarminStravaTimeDifference ||
-                        (garminActivity.StartTimeLocal.ToLocalTime() - stravaActivity.DateTimeStartLocal.ToLocalTime()).Duration() < maxGarminStravaTimeDifference
-                  select stravaActivity;
-
-                if (foundGarminInStrava.Count() != 1)
+                stravaClient = serviceProvider.GetRequiredService<IStravaClient>();
+                if (lastActivityDate.HasValue)
                 {
-                    var stravaActivityId = await stravaClient.UploadActivityAsync(garminActivity.FullPath_Fit(settings.Garmin.GarminActivitiesPath));
-                    await stravaClient.UpdateActivityAsync(stravaActivityId, garminActivity.ActivityName, garminActivity.Description);
-                    resultsTable.AddRow(garminActivity.ActivityType.TypeKey, garminActivity.StartTimeLocal, garminActivity.ActivityName, garminActivity.ActivityId, stravaActivityId, "Uploaded");
+                    var startDate = lastActivityDate.Value.AddDays(-1);
+                    stravaActivities = await stravaClient.GetActivitiesListAsync(startDate).ConfigureAwait(false);
                 }
                 else
                 {
-                    var stravaActivity = foundGarminInStrava.First();
-                    string status = "Found";
-                    if (settings.UpdateName && garminActivity.ActivityName != stravaActivity.Name)
-                    {
-                        await stravaClient.UpdateActivityAsync(stravaActivity.Id, garminActivity.ActivityName, garminActivity.Description);
-                        status = "Updated";
-                    }
-                    resultsTable.AddRow(garminActivity.ActivityType.TypeKey, garminActivity.StartTimeLocal, garminActivity.ActivityName, garminActivity.ActivityId, stravaActivity.Id, status);
+                    stravaActivities = await stravaClient.GetActivitiesListAsync().ConfigureAwait(false);
                 }
             }
 
+            if (!stravaConfigured)
+            {
+                Log.Information("Strava settings are empty, skipping Strava sync");
+            }
+            else if (stravaActivities.Count == 0)
+            {
+                Log.Information("No Strava activities");
+            }
+            else
+            {
+                var stravaTable = new ConsoleTable("Activity Type", "Start Date", "Activity Name");
+                foreach (var stravaActivity in stravaActivities)
+                {
+                    stravaTable.AddRow(stravaActivity.Type, stravaActivity.StartDateLocal, stravaActivity.Name);
+                }
+                stravaTable.Write(Format.Minimal);
 
-            resultsTable.Write(Format.Minimal);
+                Log.Information("\r\nCompare Garmin 2 Strava activities\r\n");
 
+                var resultsTable = new ConsoleTable("Activity Type", "Start Time", "Activity Name", "Activity ID", "Strava ID", "Status");
+
+                foreach (GarminActivity garminActivity in garminActivities)
+                {
+                    var foundGarminInStrava =
+                      from StravaActivity stravaActivity
+                      in stravaActivities
+                      where (garminActivity.StartTimeGmt.ToLocalTime() - stravaActivity.DateTimeStart.ToLocalTime()).Duration() < maxGarminStravaTimeDifference ||
+                            (garminActivity.StartTimeLocal.ToLocalTime() - stravaActivity.DateTimeStartLocal.ToLocalTime()).Duration() < maxGarminStravaTimeDifference
+                      select stravaActivity;
+
+                    if (foundGarminInStrava.Count() != 1)
+                    {
+                        var stravaActivityId = await stravaClient.UploadActivityAsync(garminActivity.FullPath_Fit(settings.Garmin.GarminActivitiesPath));
+                        await stravaClient.UpdateActivityAsync(stravaActivityId, garminActivity.ActivityName, garminActivity.Description);
+                        resultsTable.AddRow(garminActivity.ActivityType.TypeKey, garminActivity.StartTimeLocal, garminActivity.ActivityName, garminActivity.ActivityId, stravaActivityId, "Uploaded");
+                    }
+                    else
+                    {
+                        var stravaActivity = foundGarminInStrava.First();
+                        string status = "Found";
+                        if (settings.UpdateName && garminActivity.ActivityName != stravaActivity.Name)
+                        {
+                            await stravaClient.UpdateActivityAsync(stravaActivity.Id, garminActivity.ActivityName, garminActivity.Description);
+                            status = "Updated";
+                        }
+                        resultsTable.AddRow(garminActivity.ActivityType.TypeKey, garminActivity.StartTimeLocal, garminActivity.ActivityName, garminActivity.ActivityId, stravaActivity.Id, status);
+                    }
+                }
+
+                resultsTable.Write(Format.Minimal);
+            }
+
+            if (!anyDownloaded)
+            {
+                Log.Information("No new Garmin activities downloaded, skipping refresh request");
+            }
+            else if (Uri.TryCreate(settings?.UploadRefreshUrl, UriKind.Absolute, out var refreshUri) &&
+                (refreshUri.Scheme == Uri.UriSchemeHttp || refreshUri.Scheme == Uri.UriSchemeHttps))
+            {
+                Process.Start(new ProcessStartInfo(refreshUri.ToString()) { UseShellExecute = true });
+            }
+            else
+            {
+                Log.Warning("UploadRefreshUrl is not a valid URL, skipping refresh request: {Url}", settings?.UploadRefreshUrl);
+            }
+
+            // Last, because loading a long history takes a while and must not delay the activities
+            if (string.IsNullOrWhiteSpace(settings.Garmin.GarminHealthPath))
+            {
+                Log.Information("GarminHealthPath is empty, skipping health data");
+            }
+            else
+            {
+                await garmin.SyncHealthDataAsync(settings.Garmin.GarminHealthPath);
+            }
         }
         catch (Exception ex)
         {
             Log.Fatal(ex, "An unhandled exception occurred.");
+            exitCode = 1;
         }
         finally
         {
             Log.CloseAndFlush();
         }
 
+        if (args.Length > 0 && args[0] == "nowait")
+        {
+            return exitCode;
+        }
+
         Console.ForegroundColor = ConsoleColor.Green;
-        Log.Information("\r\nDone for today!");
+        Console.Write("\r\nDone for today!");
         Console.ResetColor();
 
         Console.ReadKey();
+        return exitCode;
     }
 
     private static LastActivityState LoadState(string path)
@@ -172,11 +226,11 @@ internal static class Program
 
     public static void ConfigureServices(ServiceCollection services)
     {
-        string logName = Path.Combine(Directory.GetCurrentDirectory(), "strava_uploader.log");
+        string logName = Path.Combine(AppContext.BaseDirectory, "logs", "garmin2Strava.log");
         string configName = Path.Combine(Directory.GetCurrentDirectory(), "appsettings.json");
 
         Log.Logger = new LoggerConfiguration()
-            .WriteTo.File(logName)
+            .WriteTo.File(logName, rollingInterval: RollingInterval.Day, retainedFileCountLimit: 30, shared: true)
             .WriteTo.Console()
             .CreateLogger();
 

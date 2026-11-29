@@ -7,5 +7,11 @@
         public string GarminPassword { get; set; }
 
         public string GarminActivitiesPath { get; set; }
+
+        public bool DownloadGpx { get; set; }
+
+        public string GarminTokenPath { get; set; }
+
+        public string GarminHealthPath { get; set; }
     }
 }
